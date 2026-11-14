@@ -159,7 +159,10 @@ async function startDispatcher() {
     browser: Browsers.macOS('Chrome'),
     markOnlineOnConnect: true,
     syncFullHistory: false,
-    shouldIgnoreJid: (jid) => jid.endsWith('@g.us') || jid.endsWith('@broadcast') || jid.endsWith('@newsletter'),
+    // Baileys also calls this with no JID: a "peer_msg" receipt from Bot 1's own
+    // phone has no recipient. Throwing there skipped the receipt's acknowledgement,
+    // and WhatsApp closed the connection with "Stream Errored (ack)".
+    shouldIgnoreJid: (jid) => typeof jid === 'string' && (jid.endsWith('@g.us') || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')),
     getMessage: async (key) => {
       const msg = messageStore.get(key.id);
       return msg?.message || undefined;
@@ -313,10 +316,13 @@ async function startDispatcher() {
   });
 }
 
-// Background poller: Checks for new confirmed sales every 20 seconds
+// Checks for new confirmed sales every 2 minutes (SALE_CHECK_INTERVAL_MS).
+// Each check is a logged Supabase request reading orders, listings and group
+// names; every 20 seconds was more than Supabase's free log allowance takes.
+const saleCheckIntervalMs = Math.max(30_000, Number(process.env.SALE_CHECK_INTERVAL_MS || 120_000));
 setInterval(() => {
   checkAndNotifySales().catch(() => {});
-}, 20_000);
+}, saleCheckIntervalMs);
 
 // HTTP Server for UptimeRobot keep-alive and manual webhook dispatch
 const port = process.env.PORT || null;
