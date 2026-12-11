@@ -2,6 +2,7 @@ import makeWASocket, {
   Browsers,
   DisconnectReason,
   extractMessageContent,
+  fetchLatestBaileysVersion,
   fetchLatestWaWebVersion,
   normalizeMessageContent,
 } from '@whiskeysockets/baileys';
@@ -125,17 +126,62 @@ async function checkAndNotifySales() {
 }
 
 // The WhatsApp Web version bundled with Baileys goes stale between releases.
-// WhatsApp still opens the socket for an outdated client but rejects the
-// phone-number link step ("Couldn't link device"), so use the live version.
+// WhatsApp refuses an outdated client: phone-number links fail ("Couldn't
+// link device") and connections are closed with code 405 ("Connection
+// Failure"), which after a few tries also logs the device out. On Render,
+// web.whatsapp.com often answers the live lookup with 429, and Baileys then
+// quietly returns its own old version. So use the first source that
+// answers: WhatsApp Web, the version Baileys' maintainers publish,
+// WA_WEB_VERSION (e.g. "2.3000.1058544755"), or the one current on
+// 11 December 2026; each failed lookup is logged.
+const PINNED_WA_WEB_VERSION = [2, 3000, 1058544755];
 let cachedWaWebVersion = null;
+let loggedWaWebVersion = '';
+
+function parseWaWebVersion(text) {
+  const parts = String(text || '').trim().split('.').map(Number);
+  return parts.length === 3 && parts.every(part => Number.isInteger(part) && part >= 0) ? parts : null;
+}
+
 async function resolveWaWebVersion() {
-  try {
-    const { version, isLatest } = await fetchLatestWaWebVersion({ timeout: 10_000 });
-    if (isLatest && Array.isArray(version)) cachedWaWebVersion = version;
-  } catch (error) {
-    console.warn('[Bot 1] Could not fetch the latest WhatsApp Web version:', error?.message || error);
+  const lookups = [
+    ['WhatsApp Web', () => fetchLatestWaWebVersion({ timeout: 10_000 })],
+    ['Baileys', () => fetchLatestBaileysVersion()],
+  ];
+  let version = null;
+  let source = '';
+  for (const [name, lookup] of lookups) {
+    try {
+      const result = await lookup();
+      if (result?.isLatest && Array.isArray(result.version)) {
+        version = result.version;
+        source = name;
+        break;
+      }
+      console.warn(`[Bot 1] Could not get the WhatsApp Web version from ${name}: ${result?.error?.message || result?.error || 'no version returned'}.`);
+    } catch (error) {
+      console.warn(`[Bot 1] Could not get the WhatsApp Web version from ${name}:`, error?.message || error);
+    }
   }
-  return cachedWaWebVersion || undefined;
+  if (!version) {
+    const fromEnv = parseWaWebVersion(process.env.WA_WEB_VERSION);
+    version = fromEnv || cachedWaWebVersion || PINNED_WA_WEB_VERSION;
+    source = fromEnv ? 'WA_WEB_VERSION' : cachedWaWebVersion ? 'the last lookup' : 'the pinned version';
+  }
+  cachedWaWebVersion = version;
+  const label = `${version.join('.')} (${source})`;
+  if (label !== loggedWaWebVersion) {
+    loggedWaWebVersion = label;
+    console.info(`[Bot 1] Using WhatsApp Web version ${label}.`);
+  }
+  return version;
+}
+
+// Connection attempts that failed in a row, for the retry backoff.
+let failedConnects = 0;
+function nextRetryDelay() {
+  failedConnects += 1;
+  return Math.min(60_000, 3_000 * 2 ** Math.min(failedConnects - 1, 5));
 }
 
 // When another copy takes over the connection (code 440), it is usually the new
@@ -219,6 +265,7 @@ async function startDispatcher() {
     if (connection === 'open') {
       if (activeSock !== sock) return;
       whatsappConnected = true;
+      failedConnects = 0;
       console.log(`BUYSELL Admin Dispatcher (Bot 1) is ACTIVE. Admin alert target: +${adminPhoneNumber}`);
       sock.sendPresenceUpdate('available').catch(() => {});
       // Check for sales immediately upon connection
@@ -244,7 +291,13 @@ async function startDispatcher() {
       if (isReplaced) {
         console.warn(`[Bot 1] Another copy of Bot 1 took over the WhatsApp connection. Reconnecting in ${REPLACED_RETRY_MS / 60_000} minutes.`);
       }
-      restartDispatcher(isReplaced ? REPLACED_RETRY_MS : 3_000);
+      // WhatsApp's own "restart required" (515, e.g. right after linking)
+      // reconnects at once; repeated refusals (e.g. 405) back off from 3 s to
+      // 60 s instead of retrying every 3 seconds until the device is logged out.
+      const isRestartRequired = code === DisconnectReason.restartRequired;
+      const delay = isReplaced ? REPLACED_RETRY_MS : isRestartRequired ? 1_000 : nextRetryDelay();
+      if (!isReplaced && !isRestartRequired) console.info(`[Bot 1] Reconnecting in ${delay / 1000}s (attempt ${failedConnects}).`);
+      restartDispatcher(delay);
     }
   });
 
