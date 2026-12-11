@@ -11,7 +11,7 @@ import pino from 'pino';
 import qrcode from 'qrcode-terminal';
 import 'dotenv/config';
 import { BuySellListingsApi } from './buysell-api.js';
-import { buildAdminSaleAlert } from './sale-alert.js';
+import { buildAdminSaleAlert, buildCheckReply } from './sale-alert.js';
 import { openAuthState } from './auth-store.js';
 
 const api = new BuySellListingsApi();
@@ -81,20 +81,28 @@ function extractText(msg) {
 
 let activeSock = null;
 let whatsappConnected = false;
+// The last sale alert sent since Bot 1 started, for the CHECK reply.
+let lastAlert = null;
 
+// Returns what it did, for the CHECK reply: { status: 'ok', sent, alreadySent },
+// { status: 'error', error } or { status: 'offline' }.
 async function checkAndNotifySales() {
   // A socket is created before WhatsApp has accepted its credentials. Do not
   // attempt to deliver alerts during pairing or a reconnect, because Baileys
   // will reject the send and leave the order looking like a delivery failure.
-  if (!activeSock || !whatsappConnected) return;
+  if (!activeSock || !whatsappConnected) return { status: 'offline' };
+  const sent = [];
+  let alreadySent = 0;
   try {
     const result = await api.getOrderWhatsAppSales();
     const sales = Array.isArray(result?.sales) ? result.sales : [];
-    if (!sales.length) return;
 
     for (const sale of sales) {
       const saleKey = `${sale.order_id}:${sale.product_id}`;
-      if (notifiedSales.has(saleKey)) continue;
+      if (notifiedSales.has(saleKey)) {
+        alreadySent += 1;
+        continue;
+      }
 
       const message = buildAdminSaleAlert(sale);
       const targetJid = `${adminPhoneNumber}@s.whatsapp.net`;
@@ -102,13 +110,17 @@ async function checkAndNotifySales() {
       console.info(`[Admin Dispatcher] Sending sale alert to ${targetJid} for Order #${sale.order_id}...`);
       await activeSock.sendMessage(targetJid, { text: message });
       saveNotifiedSale(saleKey);
+      sent.push(sale);
+      lastAlert = { orderId: sale.order_id, productName: String(sale.product_name || '').split('\n')[0], at: new Date() };
       await new Promise(r => setTimeout(r, 1000));
     }
+    return { status: 'ok', sent, alreadySent };
   } catch (err) {
     // Edge function might be pending migration or orders empty
     if (!err?.message?.includes('404')) {
       console.warn('[Admin Dispatcher] Order check:', err?.message || err);
     }
+    return { status: 'error', error: err?.message || String(err), sent, alreadySent };
   }
 }
 
@@ -279,7 +291,16 @@ async function startDispatcher() {
       } else if (cmd === 'CHECK') {
         await sock.sendMessage(remoteJid, { text: '🔍 Scanning for new WhatsApp sales...' })
           .catch(err => console.error(`[Bot 1] Failed to send CHECK ack:`, err?.message || err));
-        await checkAndNotifySales();
+        // Say what the scan found, and where the alerts go.
+        const outcome = await checkAndNotifySales();
+        const checkReply = buildCheckReply(outcome, {
+          adminPhoneNumber,
+          lastAlert,
+          intervalMinutes: Math.round(saleCheckIntervalMs / 60_000),
+        });
+        await sock.sendMessage(remoteJid, { text: checkReply })
+          .then(() => console.info(`[Bot 1] Sent CHECK result to ${remoteJid}`))
+          .catch(err => console.error(`[Bot 1] Failed to send CHECK result:`, err?.message || err));
       } else if (cmd === 'TEST') {
         const testAlert = buildAdminSaleAlert({
           order_id: 'TEST-ORD-001',

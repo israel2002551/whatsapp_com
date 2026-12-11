@@ -46,3 +46,44 @@ export function buildAdminSaleAlert(sale) {
       : '👉 *Next Step:* Message the seller in the group above to confirm availability and purchase the item for delivery!',
   ].filter(Boolean).join('\n');
 }
+
+const LAGOS_TIME = new Intl.DateTimeFormat('en-NG', {
+  timeZone: 'Africa/Lagos',
+  day: 'numeric',
+  month: 'short',
+  hour: 'numeric',
+  minute: '2-digit',
+});
+
+/**
+ * The reply to CHECK: what the scan found and where sale alerts go.
+ * outcome: { status: 'ok', sent: [sales], alreadySent } | { status: 'error', error }
+ *          | { status: 'offline' }
+ * Starts with the 🔍 Bot 1 skips when it reads its own messages.
+ */
+export function buildCheckReply(outcome, { adminPhoneNumber, lastAlert = null, intervalMinutes = 2 } = {}) {
+  const target = `+${adminPhoneNumber}`;
+  if (outcome?.status === 'offline') {
+    return '🔍 *Sales check:* Bot 1 is still connecting to WhatsApp. Send *CHECK* again in a minute.';
+  }
+  if (outcome?.status === 'error') {
+    return [
+      `🔍 *Sales check failed:* ${outcome.error || 'the BUYSELL server did not answer'}`,
+      `Bot 1 tries again by itself every ${intervalMinutes} minutes.`,
+    ].join('\n');
+  }
+  const sent = Array.isArray(outcome?.sent) ? outcome.sent : [];
+  const alreadySent = Number(outcome?.alreadySent) || 0;
+  const lines = [sent.length
+    ? `🔍 *Sales check:* found ${sent.length} new WhatsApp sale${sent.length === 1 ? '' : 's'} and sent the alert${sent.length === 1 ? '' : 's'} to ${target}.`
+    : '🔍 *Sales check:* no new WhatsApp sales right now.'];
+  if (alreadySent) lines.push(`📦 ${alreadySent} recent sale${alreadySent === 1 ? ' was' : 's were'} already reported.`);
+  if (lastAlert?.orderId) {
+    const when = lastAlert.at ? ` at ${LAGOS_TIME.format(new Date(lastAlert.at))}` : '';
+    const name = lastAlert.productName ? ` (${lastAlert.productName})` : '';
+    lines.push(`🕒 Last alert: order #${String(lastAlert.orderId).slice(0, 8)}${name}${when}.`);
+  }
+  lines.push(`📱 Sale alerts go to ${target}. To get them on another number, change ADMIN_PHONE_NUMBER on Render.`);
+  lines.push('ℹ️ Only paid orders (confirmed, shipped or delivered) for products imported from WhatsApp groups send an alert.');
+  return lines.join('\n');
+}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildAdminSaleAlert, cleanPhone } from '../sale-alert.js';
+import { buildAdminSaleAlert, buildCheckReply, cleanPhone } from '../sale-alert.js';
 
 const sale = {
   order_id: '6275744a-1111-2222-3333-444455556666',
@@ -44,5 +44,33 @@ test('the rest of the alert is unchanged', () => {
   const text = buildAdminSaleAlert({ ...sale, seller_phone: '' });
   for (const part of ['Tiny Stud Earrings', '₦20,600', '#6275744a', '₦500', 'BUYSELL. STORE', '+2349061484256', 'UNIBEN Ugbowo Gate']) {
     assert.ok(text.includes(part), part);
+  }
+});
+
+test('CHECK with nothing new says so, how many were already reported, and where alerts go', () => {
+  const text = buildCheckReply({ status: 'ok', sent: [], alreadySent: 2 }, {
+    adminPhoneNumber: '2348031111881',
+    lastAlert: { orderId: '66f8ddd3-d85d-4e18-9532-8dc4dd64d92b', productName: 'for this combo', at: '2026-12-07T20:14:53Z' },
+  });
+  assert.match(text, /^🔍 \*Sales check:\* no new WhatsApp sales right now\./);
+  assert.match(text, /2 recent sales were already reported\./);
+  assert.match(text, /Last alert: order #66f8ddd3 \(for this combo\) at 7 Dec, (21:14|9:14\s?pm)\./i);
+  assert.match(text, /Sale alerts go to \+2348031111881\./);
+});
+
+test('CHECK that sent alerts counts them', () => {
+  const text = buildCheckReply({ status: 'ok', sent: [{}], alreadySent: 0 }, { adminPhoneNumber: '2348031111881' });
+  assert.match(text, /found 1 new WhatsApp sale and sent the alert to \+2348031111881\./);
+  assert.doesNotMatch(text, /already reported|Last alert/);
+});
+
+test('CHECK explains a failed scan and a bot still connecting', () => {
+  assert.match(buildCheckReply({ status: 'error', error: 'Unauthorized.' }, { adminPhoneNumber: '234', intervalMinutes: 2 }), /^🔍 \*Sales check failed:\* Unauthorized\.\nBot 1 tries again by itself every 2 minutes\./);
+  assert.match(buildCheckReply({ status: 'offline' }, { adminPhoneNumber: '234' }), /^🔍 .*still connecting/);
+});
+
+test('every CHECK reply starts with 🔍, which Bot 1 ignores when it reads its own messages', () => {
+  for (const outcome of [{ status: 'ok', sent: [], alreadySent: 0 }, { status: 'ok', sent: [{}] }, { status: 'error' }, { status: 'offline' }]) {
+    assert.ok(buildCheckReply(outcome, { adminPhoneNumber: '234' }).startsWith('🔍'));
   }
 });
