@@ -87,3 +87,16 @@ export function buildCheckReply(outcome, { adminPhoneNumber, lastAlert = null, i
   lines.push('ℹ️ Only paid orders (confirmed, shipped or delivered) for products imported from WhatsApp groups send an alert.');
   return lines.join('\n');
 }
+
+/**
+ * The WhatsApp addresses to try for the admin, best first: the private ID
+ * WhatsApp gave for the number (from sock.onWhatsApp), then the number.
+ * WhatsApp refuses ("bad-request") a message from Bot 1 to the plain number
+ * of an account it addresses by private ID.
+ */
+export function adminAlertJids(adminPhoneNumber, lookup) {
+  const phoneJid = `${String(adminPhoneNumber || '').replace(/\D/g, '')}@s.whatsapp.net`;
+  const lid = String(lookup?.lid || '').trim();
+  const lidJid = lid ? (lid.includes('@') ? lid : `${lid}@lid`) : '';
+  return [...new Set([lidJid, phoneJid].filter(Boolean))];
+}

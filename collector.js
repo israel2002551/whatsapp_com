@@ -12,7 +12,7 @@ import pino from 'pino';
 import qrcode from 'qrcode-terminal';
 import 'dotenv/config';
 import { BuySellListingsApi } from './buysell-api.js';
-import { buildAdminSaleAlert, buildCheckReply } from './sale-alert.js';
+import { adminAlertJids, buildAdminSaleAlert, buildCheckReply } from './sale-alert.js';
 import { openAuthState } from './auth-store.js';
 
 const api = new BuySellListingsApi();
@@ -84,6 +84,38 @@ let activeSock = null;
 let whatsappConnected = false;
 // The last sale alert sent since Bot 1 started, for the CHECK reply.
 let lastAlert = null;
+// What WhatsApp answered when asked about ADMIN_PHONE_NUMBER (its private ID).
+let adminLookup = null;
+
+// Sends a message to the admin, at the private ID WhatsApp addresses the
+// number by, else the number itself. Every sale alert used to go to the plain
+// number and WhatsApp refused it ("bad-request"), while replies to CHECK,
+// sent to the chat's private ID, arrived.
+async function sendToAdmin(text) {
+  if (!adminLookup) {
+    try {
+      const [info] = (await activeSock.onWhatsApp(adminPhoneNumber)) || [];
+      if (info?.exists === false) {
+        console.warn(`[Admin Dispatcher] +${adminPhoneNumber} is not on WhatsApp. Check ADMIN_PHONE_NUMBER on Render.`);
+      }
+      if (info) adminLookup = info;
+    } catch (error) {
+      console.warn('[Admin Dispatcher] Could not look up the alert number on WhatsApp:', error?.message || error);
+    }
+  }
+  let lastError = null;
+  for (const jid of adminAlertJids(adminPhoneNumber, adminLookup)) {
+    try {
+      await activeSock.sendMessage(jid, { text });
+      console.info(`[Admin Dispatcher] Sent to ${jid}.`);
+      return jid;
+    } catch (error) {
+      lastError = error;
+      console.warn(`[Admin Dispatcher] Could not send to ${jid}:`, error?.message || error);
+    }
+  }
+  throw lastError || new Error('No WhatsApp address for ADMIN_PHONE_NUMBER.');
+}
 
 // Returns what it did, for the CHECK reply: { status: 'ok', sent, alreadySent },
 // { status: 'error', error } or { status: 'offline' }.
@@ -106,10 +138,8 @@ async function checkAndNotifySales() {
       }
 
       const message = buildAdminSaleAlert(sale);
-      const targetJid = `${adminPhoneNumber}@s.whatsapp.net`;
-
-      console.info(`[Admin Dispatcher] Sending sale alert to ${targetJid} for Order #${sale.order_id}...`);
-      await activeSock.sendMessage(targetJid, { text: message });
+      console.info(`[Admin Dispatcher] Sending sale alert to +${adminPhoneNumber} for Order #${sale.order_id}...`);
+      await sendToAdmin(message);
       saveNotifiedSale(saleKey);
       sent.push(sale);
       lastAlert = { orderId: sale.order_id, productName: String(sale.product_name || '').split('\n')[0], at: new Date() };

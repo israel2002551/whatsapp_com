@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildAdminSaleAlert, buildCheckReply, cleanPhone } from '../sale-alert.js';
+import { adminAlertJids, buildAdminSaleAlert, buildCheckReply, cleanPhone } from '../sale-alert.js';
 
 const sale = {
   order_id: '6275744a-1111-2222-3333-444455556666',
@@ -73,4 +73,12 @@ test('every CHECK reply starts with 🔍, which Bot 1 ignores when it reads its 
   for (const outcome of [{ status: 'ok', sent: [], alreadySent: 0 }, { status: 'ok', sent: [{}] }, { status: 'error' }, { status: 'offline' }]) {
     assert.ok(buildCheckReply(outcome, { adminPhoneNumber: '234' }).startsWith('🔍'));
   }
+});
+
+test('alerts go to the private ID WhatsApp gives for the admin number, then the number', () => {
+  assert.deepEqual(adminAlertJids('2349061484256', { jid: '2349061484256@s.whatsapp.net', exists: true, lid: '12345678901881@lid' }),
+    ['12345678901881@lid', '2349061484256@s.whatsapp.net']);
+  assert.deepEqual(adminAlertJids('+234 906 148 4256', { lid: '12345678901881' }), ['12345678901881@lid', '2349061484256@s.whatsapp.net']);
+  assert.deepEqual(adminAlertJids('2349061484256', null), ['2349061484256@s.whatsapp.net']);
+  assert.deepEqual(adminAlertJids('2349061484256', { exists: true }), ['2349061484256@s.whatsapp.net']);
 });
